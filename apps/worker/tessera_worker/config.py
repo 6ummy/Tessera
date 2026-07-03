@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     llm_model_thesis: str = Field("claude-sonnet-4-6")
     llm_model_review: str = Field("claude-opus-4-7")
     llm_max_daily_cost_usd: float = Field(20.0, description="Auto-pause batch if exceeded")
+    # Spend alerts are PUSHED from the worker at threshold crossings so no
+    # external poller (Grafana alert rule) has to query Neon around the clock
+    # — a 1-min evaluation loop was defeating Neon autosuspend entirely.
+    slack_webhook_url: str = Field(
+        "", description="Slack incoming-webhook URL for spend alerts. Blank → alerts off.")
     # Chat shares llm_call_log with the thesis path but gets its own daily
     # pool: the public chat endpoint is unauthenticated until Phase D, and
     # without a separate cap an abuser could burn the global budget and
