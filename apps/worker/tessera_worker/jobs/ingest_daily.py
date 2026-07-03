@@ -293,13 +293,24 @@ def _step_edgar_facts() -> dict[str, object]:
 
 
 def _step_features() -> dict[str, object]:
-    """Recompute features for everything that has OHLCV. Idempotent."""
+    """Recompute features for everything that has OHLCV. Idempotent.
+
+    Nightly runs are INCREMENTAL (last 30 days upserted, warmup loaded
+    behind them) — history is immutable so rewriting all ~218K rows every
+    night was pure write amplification on Neon. Set
+    FEATURES_FULL_REBUILD=true for the one run after an ohlcv-touching
+    migration/backfill, where history really did change under the features.
+    """
+    from tessera_worker.config import get_settings
+
     with session_scope() as session:
         tickers = [r[0] for r in session.execute(
             text("SELECT DISTINCT ticker FROM ohlcv_1d")
         ).all()]
-    r = build_features(tickers)
-    return {"rows": r.rows_written, "tickers": len(r.tickers), "ms": r.duration_ms}
+    full = get_settings().features_full_rebuild
+    r = build_features(tickers, incremental_days=None if full else 30)
+    return {"rows": r.rows_written, "tickers": len(r.tickers), "ms": r.duration_ms,
+            "mode": "full" if full else "incremental"}
 
 
 def _step_coverage_audit() -> dict[str, object]:
