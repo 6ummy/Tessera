@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -55,6 +55,13 @@ RSI_WINDOW = 14
 SMA_WINDOWS = (20, 50)
 VOLUME_Z_WINDOW = 60
 TRADING_DAYS_PER_YEAR = 252
+
+# Incremental-build warmup: calendar days of extra ohlcv loaded BEFORE the
+# upsert window so every rewritten row has its longest lookback (ret_1y =
+# 252 TRADING days ≈ 365 calendar) fully primed. 550 calendar ≈ 393 trading
+# days — 252 + the ~21-trading-day upsert window + a wide margin for market
+# holidays/halts. If a longer window is ever added above, grow this too.
+FEATURE_WARMUP_CALENDAR_DAYS = 550
 
 # ─────────────────────────────────────────────────────────────────────────
 # ADR share ratios: 1 ADR = N common shares.
@@ -1046,7 +1053,7 @@ def _decompose_cumulative_ytd_to_ttm(
 # Pipeline: load → compute → write
 # ─────────────────────────────────────────────────────────────────────────
 
-def _load_ohlcv(tickers: list[str]) -> pd.DataFrame:
+def _load_ohlcv(tickers: list[str], since: date | None = None) -> pd.DataFrame:
     """Return tidy DataFrame: index=(ticker, ts), columns=open/high/low/close/volume.
 
     One row per (ticker, calendar day). The PK is (ticker, ts) with ts
@@ -1061,12 +1068,18 @@ def _load_ohlcv(tickers: list[str]) -> pd.DataFrame:
     Source preference mirrors 006: the daily-cron feeds (alpaca, coinbase)
     win over backfill (yahoo), so the recent window always matches what the
     nightly ingest writes.
+
+    `since` truncates the load (incremental mode) — the caller is
+    responsible for including enough warmup history before the rows it
+    intends to upsert (see `build`'s incremental_days).
     """
-    sql = text("""
+    since_clause = "AND ts >= :since" if since is not None else ""
+    sql = text(f"""
         SELECT DISTINCT ON (ticker, ts::date)
                ticker, ts, open, high, low, close, volume
         FROM ohlcv_1d
         WHERE ticker = ANY(:tickers)
+        {since_clause}
         ORDER BY ticker, ts::date,
                  CASE source
                      WHEN 'alpaca'   THEN 1
@@ -1076,8 +1089,11 @@ def _load_ohlcv(tickers: list[str]) -> pd.DataFrame:
                  END,
                  ts DESC
     """)
+    params: dict[str, Any] = {"tickers": tickers}
+    if since is not None:
+        params["since"] = since
     with session_scope() as session:
-        rows = session.execute(sql, {"tickers": tickers}).all()
+        rows = session.execute(sql, params).all()
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows, columns=["ticker", "ts", "open", "high", "low", "close", "volume"])
@@ -1104,12 +1120,19 @@ def _compute_for_ticker(df_t: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _upsert_features(frames: dict[str, pd.DataFrame]) -> int:
-    """Upsert one row per (ticker, ts). Idempotent via ON CONFLICT."""
+def _upsert_features(frames: dict[str, pd.DataFrame], min_date: date | None = None) -> int:
+    """Upsert one row per (ticker, ts). Idempotent via ON CONFLICT.
+
+    `min_date` (incremental mode) skips rows older than it — those are
+    already in the DB from the original full build and their values can't
+    change (row-window features over immutable history). Only the recent
+    window is rewritten, instead of ~218K rows nightly."""
     rows: list[dict[str, Any]] = []
     for ticker, df in frames.items():
         # Drop rows where every feature is NaN (early-history padding)
         df = df.dropna(how="all")
+        if min_date is not None:
+            df = df[df.index.map(lambda ts: ts.date() >= min_date)]
         for ts, r in df.iterrows():
             rows.append({
                 "ticker": ticker,
@@ -1539,6 +1562,7 @@ def build(
     tickers: list[str],
     *,
     with_fundamentals: bool = True,
+    incremental_days: int | None = None,
 ) -> FeatureResult:
     """Recompute features for the given tickers from current ohlcv_1d state.
 
@@ -1551,12 +1575,33 @@ def build(
                         where fundamentals shouldn't move, debug sessions,
                         or any future cadence split where the fundamentals
                         pass runs on a different cron.
+
+    `incremental_days`:
+      None (default)  — full rebuild: load ALL history, rewrite every row.
+                        Required after any ohlcv-touching migration or
+                        backfill (history changed under the features).
+      N               — nightly mode: load only the last
+                        N + FEATURE_WARMUP_CALENDAR_DAYS of ohlcv and
+                        upsert only rows from the last N days. Row-window
+                        features over immutable history can't change, so
+                        rewriting ~218K rows nightly was pure write
+                        amplification; the warmup margin guarantees the
+                        longest window (ret_1y = 252 trading days) is
+                        fully primed for every upserted row.
     """
     started = datetime.now()
+    since: date | None = None
+    min_upsert: date | None = None
+    if incremental_days is not None:
+        today = datetime.now().date()
+        since = today - timedelta(days=incremental_days + FEATURE_WARMUP_CALENDAR_DAYS)
+        min_upsert = today - timedelta(days=incremental_days)
     log.info("features.build.start", n_tickers=len(tickers),
-             with_fundamentals=with_fundamentals)
+             with_fundamentals=with_fundamentals,
+             mode="incremental" if incremental_days is not None else "full",
+             since=str(since) if since else None)
 
-    df = _load_ohlcv(tickers)
+    df = _load_ohlcv(tickers, since=since)
     if df.empty:
         log.warning("features.build.no_data", tickers=tickers)
         return FeatureResult(tickers=tickers, rows_written=0, date_range=None,
@@ -1573,7 +1618,7 @@ def build(
         assert isinstance(df_t, pd.DataFrame)
         frames[ticker] = _compute_for_ticker(df_t)
 
-    written = _upsert_features(frames)
+    written = _upsert_features(frames, min_date=min_upsert)
 
     # ── Fundamentals pass — idempotent, no external API calls ──
     fund_written = 0

@@ -76,6 +76,11 @@ class Settings(BaseSettings):
         "tessera-raw", description="GCS bucket for raw filings + LLM responses")
 
     # ── Feature flags ──
+    features_full_rebuild: bool = Field(
+        False,
+        description="Nightly features step rewrites ALL history instead of the "
+                    "incremental 30-day window. Set true for ONE run after an "
+                    "ohlcv-touching migration/backfill, then unset.")
     feature_real_llm: bool = Field(
         False, description="Off → mock responses (dev). On → real Anthropic calls")
     feature_paper_execution: bool = Field(False)

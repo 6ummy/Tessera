@@ -581,8 +581,12 @@ for baseline isolation), `persona_memory` (pgvector),
   execution list timestamp, not assumptions (CS-15).
 - The operator (정우) runs gcloud/Neon/Vercel console steps — hand exact
   commands. Verify their reports with read-only queries when cheap.
-- After any ohlcv-touching migration: rebuild features
-  (`--only features coverage`) + run SPY canary.
+- After any ohlcv-touching migration: FULL-rebuild features
+  (`FEATURES_FULL_REBUILD=true` env + `--only features coverage`) + run
+  SPY canary. The nightly features step is INCREMENTAL since 2026-07-02
+  (upserts only the last 30 days; history is immutable so rewriting all
+  ~218K rows nightly was write amplification on Neon) — the flag exists
+  for exactly this case, where history really did change underneath.
 - Docs are part of done: update Plan.md (+ its versioning table),
   architecture.md, improvement plan, and this file in the same PR as
   the change they describe.
