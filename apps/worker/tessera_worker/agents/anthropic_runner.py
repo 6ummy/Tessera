@@ -270,6 +270,15 @@ def log_llm_call(
             "ns": cost_namespace,
         },
     )
+    # Push a Slack alert when this call's cost crosses a $5/$10/$20 daily
+    # threshold (global namespace only — namespaced runs have their own
+    # accounting). Replaces the Grafana alert rule that polled Neon every
+    # minute and kept the database from ever autosuspending. Best-effort:
+    # never fails the call.
+    if cost_namespace is None:
+        from tessera_worker.notify.slack import maybe_alert_spend
+
+        maybe_alert_spend(session, cost_usd)
 
 
 def persist_analyst_report(

@@ -55,14 +55,25 @@ to turn captures into a page:
 3. Action: notify your email immediately. Action interval: 5 minutes.
 4. Name: `paper-engine-page`.
 
-### 1-3. Alerts (LIVE since 2026-06-16 — Plan §9 thresholds)
+### 1-3. Alerts (worker-PUSHED since 2026-07-02 — Plan §9 thresholds)
 
-Grafana Alerting → alert rule on the "Spend today" query:
-- ≥ $5/day → notify (info), ≥ $10 → warning, ≥ $20 → page.
-Contact point: **Slack webhook** (wired 2026-06-16). The in-app hard
-pause (`check_daily_budget`) remains the safety net — these alerts just
-fire earlier. To rotate the webhook URL, update the Grafana contact
-point; no code or redeploy is involved.
+**⚠️ The Grafana alert rule must stay DELETED (or paused).** The original
+rule evaluated a SQL query against Neon every minute, 24/7 — Neon bills
+compute by awake-time and autosuspends after 5 idle minutes, so the alert
+loop alone kept the database awake around the clock and dominated the
+Neon bill. Dashboards are fine (they only query while a browser has them
+open); **server-side alert rules on the Neon datasource are the trap.**
+
+Spend alerts are now pushed by the worker itself
+(`tessera_worker/notify/slack.py`): every `log_llm_call` checks whether
+this call's cost crossed $5 / $10 / $20 today (global namespace) and
+posts to the Slack webhook at the moment of crossing — zero polling,
+fires seconds after the spend instead of up to a minute later.
+- Env: `SLACK_WEBHOOK_URL` on Cloud Run (Service + Jobs). Blank → off.
+- Rotate the webhook: update the env var and redeploy (flag-only:
+  `gcloud run services update tessera-worker --region us-east1
+  --update-env-vars SLACK_WEBHOOK_URL=<new>`).
+The in-app hard pause (`check_daily_budget`) remains the safety net.
 
 > Not in this dashboard: `cross_validated()` disagreement tracking. That
 > signal lives in Cloud Run structured logs, not the DB — needs a
