@@ -46,9 +46,9 @@ export async function GET(
       headers: { ...authHeader },
       signal: AbortSignal.timeout(15_000),
       // Edge cache: persona reports refresh weekly (Fri 22:00 UTC after
-      // persona_batch). 60s s-maxage is generous; user-facing freshness
-      // doesn't need to be tighter.
-      next: { revalidate: 60 },
+      // persona_batch). 1h TTL — every cache miss wakes the worker AND
+      // Neon, so the TTL matches the data cadence, not the request rate.
+      next: { revalidate: 3600 },
     });
     if (!upstream.ok) {
       const text = await upstream.text().catch(() => "");
@@ -61,7 +61,7 @@ export async function GET(
       status: 200,
       headers: {
         "content-type": "application/json",
-        "cache-control": "public, s-maxage=60, stale-while-revalidate=300",
+        "cache-control": "public, s-maxage=3600, stale-while-revalidate=86400",
       },
     });
   } catch (err) {
