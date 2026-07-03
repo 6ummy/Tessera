@@ -46,7 +46,7 @@ export async function GET(
     const upstream = await fetch(target, {
       headers: { ...authHeader },
       signal: AbortSignal.timeout(15_000),
-      next: { revalidate: 60 },
+      next: { revalidate: 3600 },
     });
     if (!upstream.ok) {
       const text = await upstream.text().catch(() => "");
@@ -60,7 +60,7 @@ export async function GET(
       status: 200,
       headers: {
         "content-type": "application/json",
-        "cache-control": "public, s-maxage=60, stale-while-revalidate=300",
+        "cache-control": "public, s-maxage=3600, stale-while-revalidate=86400",
       },
     });
   } catch (err) {
